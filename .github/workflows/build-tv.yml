@@ -1,0 +1,97 @@
+name: build-tv-forced
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Force TV mode patch (idempotent)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('android/app/src/main/kotlin/com/appshub/bettbox/plugins/AppPlugin.kt')
+          s = p.read_text()
+          old = """    private fun isAndroidTV(): Boolean {
+                  val uiMode = BettboxApplication.getAppContext().resources.configuration.uiMode
+                  return (uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+              }"""
+          new = """    private fun isAndroidTV(): Boolean {
+                  return true
+              }"""
+          if old in s:
+              p.write_text(s.replace(old, new)); print('patched AppPlugin.kt')
+          p = pathlib.Path('android/app/src/main/kotlin/com/appshub/bettbox/MainActivity.kt')
+          s = p.read_text()
+          old = """    private fun isTvDevice(context: Context): Boolean {
+                  val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+                  if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+                      return true
+                  }
+                  val packageManager = context.packageManager
+                  return packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                          || packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+              }"""
+          new = """    private fun isTvDevice(context: Context): Boolean {
+                  return true
+              }"""
+          if old in s:
+              p.write_text(s.replace(old, new)); print('patched MainActivity.kt')
+          PY
+          git diff --stat
+
+      - name: Setup Rust (Android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Setup Android NDK
+        shell: bash
+        run: |
+          NDK_VERSION="28.2.13676358"
+          yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" >/dev/null 2>&1 || true
+          echo "ANDROID_NDK=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Golang
+        uses: actions/setup-go@v6
+        with:
+          go-download-base-url: 'https://github.com/MetaCubeX/go/releases/download/build'
+          go-version: '1.26'
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+          flutter-version-file: '.fvmrc'
+
+      - name: Build Android arm64 APK
+        shell: bash
+        run: |
+          flutter pub get
+          dart run build_runner build
+          dart setup.dart android --arch arm64
+          ls -lh dist/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Bettbox-TV-forced-arm64
+          path: dist/*.apk
+          if-no-files-found: error
